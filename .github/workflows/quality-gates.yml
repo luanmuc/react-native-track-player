@@ -27,6 +27,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: 安装锁定的 devDependencies（真实 tsc，不用 App 借用）
+        run: yarn install --frozen-lockfile --ignore-scripts
+
+      - name: TypeScript 类型检查（tsc --noEmit）
+        run: yarn typecheck
+
       - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:

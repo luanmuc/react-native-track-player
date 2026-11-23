@@ -1,6 +1,6 @@
 # 播放器仓库（fork）压力测试计划 · 2026-11-20
 
-> 对象：`luanmuc/react-native-track-player`（本地 `rntp/`），分支 `v2`，基线 **`3f8546d`**（音频焦点 5 条 P1 收口 RT-01~RT-05；App 侧锁定同一 sha）。
+> 对象：`luanmuc/react-native-track-player`（本地 `rntp/`），分支 `v2`，基线 **`669d2ab`**（变异测试 step 名对齐 7 条变异体；焦点 67 条 + 代次簿记 24 条；App 侧锁定同一 sha）。
 >
 > **本文件是 rntp 的第一份压测计划**（此前只有 `AUDIT_PLAN-2026-11-07.md` 与 `AUDIT_REPORT`，没有压测口径）。定位与兄弟仓一致：用**可重复、带退出码**的用例，证明「不崩、不越界、不静默失效、不假绿」，而不是截图式的一堆绿字。
 
@@ -33,15 +33,15 @@
 |---|---|---|---|---:|---|
 | P1 | Java 语法全量 | `node scripts/check-java-syntax.js` | 19 文件 / 4,526 行 | **0 条语法错误**；类路径缺失（无 SDK）按预期不判红 | L0 |
 | P2 | 音频焦点策略行为 | `node scripts/check_audio_focus_policy.js` | **67 条**场景断言 | **67/0**；且换回修复前策略类必须 **≥2 红** | L2 |
-| P3 | TS 契约层编译 | `npx tsc -p .`（App 侧 typescript） | 4 文件 / 748 行 | rc=0，`lib/*.d.ts` 含 `quality` / `subSource` | L1 |
+| P3 | TS 契约层编译 | `yarn install --frozen-lockfile --ignore-scripts && yarn typecheck` | 4 文件 / 748 行 | rc=0（本地 TypeScript 4.9.4 + RN 类型，`tsc -p . --noEmit`） | L1 |
 | P4 | 静态不变量 | `node scripts/check_truth_gates.js` | 4 条（G1~G4） | 全一致 | L0 |
 | P5 | 文档镜像 | `node scripts/docs-audit.js --dry-run` | 全部 `.md` | 0 待处理 / 0 硬失败 | L0 |
 | P6 | 变异注入（红证） | 手工 3 处注入后跑 P2 | 3 个变异体 | **3/3 被抓**（详见 §3） | L2 |
 | P7 | 集成落地 | App CI 构建后跑 `scripts/verify_apk_integration.js`（解包 APK 读 `resources.arsc` 与 `classes*.dex` 字符串池） | 每次构建 | **9 条全绿**（b191 实测）：`notify_mode_loop/order/random/single` 四个资源名 + `setNotificationRepeatMode` + `setPitch` + `resources.arsc`/`classes.dex` 存在性 | L3 → **已执行** |
 
-**当前实测（2026-11-21）**：变异测试 **4/4 被抓、0 存活**（已进 CI）；P1 **0 错**（5854 条类路径缺失属预期）；P2 **67/0**；P4 **4 条全一致**；**P7 已执行（9/0，b191 包实测）**；P3/P5 见 §4 记录。
+**当前实测（2026-11-23）**：`npm run check` **67/0** + Java **19 文件 / 0 错** + 口径 **4/0**；代次簿记 **24/0**；调用点 **9/9**；变异 **7/7**；P3 `yarn typecheck` **rc=0**（TypeScript 4.9.4，1.43s）；P7 历史实测 9/0。
 
-**CI 执行点（2026-11-20 新增）**：`.github/workflows/quality-gates.yml`（job `gates`，`push`/`pull_request` 触发）——`actions/setup-java@4` 装 Temurin 17 后跑 P1/P2/P4/P3，并把 App 仓 checkout 到 `.app` 经 `LX_APP_ROOT` 注入，让 `docs-audit` 的「App 锁定 sha」跨仓断言在云端也能真校验（原来只有本地跑）。此前 `platform-validation.yml` 只做三平台 build，四个门禁在 CI 里零执行点。
+**CI 执行点（2026-11-20 新增，R85b 补 P3）**：`.github/workflows/quality-gates.yml`（job `gates`，`push`/`pull_request` 触发）——先 `yarn install --frozen-lockfile --ignore-scripts`，再 `yarn typecheck`，然后跑 P1/P2/P4/P5；并把 App 仓 checkout 到 `.app` 经 `LX_APP_ROOT` 注入，让 `docs-audit` 的「App 锁定 sha」跨仓断言在云端也能真校验（原来只有本地跑）。此前 `platform-validation.yml` 只做三平台 build，四个门禁在 CI 里零执行点。
 
 ---
 
@@ -56,8 +56,9 @@ node scripts/docs-audit.js --dry-run      # 文档镜像
 # 2) 行为层（焦点策略 67 条）
 node scripts/check_audio_focus_policy.js  # 67/0
 
-# 3) 契约层（App 侧 typescript 编 rntp src）
-npx tsc -p .                              # rc=0
+# 3) 契约层（用 rntp 自己锁定的 typescript 4.9.4）
+yarn install --frozen-lockfile --ignore-scripts
+yarn typecheck                            # tsc -p . --noEmit，rc=0
 
 # 4) 变异注入（改一处 → 跑 P2 → 必须红 → 还原）
 #    不可与其它脚本并发，避免 javac 抢占导致假红
@@ -107,6 +108,8 @@ npx tsc -p .                              # rc=0
 
 | 日期 | 基线 | P1 | P2 | P4 | 备注 |
 |---|---|---|---|---|---|
+| 2026-11-23 | `669d2ab` | 19 文件 / **0 错** | **67/0** | 4 条全一致 | 代次簿记 **24/0**、调用点 **9/9**、变异 **7 条全抓**；`yarn install --frozen-lockfile --ignore-scripts` 后 `yarn typecheck` **rc=0**（TypeScript 4.9.4，1.43s，`tsc --noEmit`） |
+| 2026-11-23 | `669d2ab` | 19 文件 / **0 错** | **67/0** | 4 条全一致 | R85 首次实跑；当时无 rntp `node_modules`，临时借 App 的 TypeScript 5.9.3 + RN 类型（软链已移除），R85b 已改为本仓依赖 |
 | 2026-11-21 | `105a3de` + 代次簿记 | 19 文件 / **0 错** | **67/0** | 4 条全一致 | P6 自动化：4 条变异体全部被抓（65/2、66/1、66/1、65/2），0 存活；旧 M1~M3 作废（变异点在 MusicManager，纯策略断言覆盖不到，实测仍 67/0）；`check_audio_focus_policy` 改 `spawnSync` 后红时能报「65 通过 / 2 失败」而不是笼统的 runner 崩 |
 | 2026-11-20 | 短打断分级与兜底复核 | 18 文件 / **0 错** | **67/0** | 4 条全一致 | 新增 30 条：`LOSS_TRANSIENT` 非通话改压低、`FOCUS_RECHECK` 兜底、`RECHECK_DENIED` 长占用降级暂停、`BECOMING_NOISY` 按设备在位判定、二次打断不重复压低 |
 | 2026-11-20 | `3f8546d` | 18 文件 / **0 错** | **37/0** | 4 条全一致 | `check-java-syntax` 已带 `-sourcepath`，长期误报消失 |
@@ -119,7 +122,7 @@ npx tsc -p .                              # rc=0
 
 1. 任一脚本非 0 即记失败，**不以「局部通过」代替**；退出码必须取被测命令本身，不能取管道末端。
 2. `javac` 报「类路径缺失」是**无 Android SDK 的预期**，不判红；但**语法错误必须为 0**。
-3. `tsc` 失败先区分「rntp 自身类型问题」与「App 侧 typescript 版本差异」，后者记录版本号不擅自升依赖。
+3. `tsc` 失败先用本仓锁定的 `yarn typecheck` 复现；不再借 App 的 TypeScript 版本判红，版本差异只记录不擅自升依赖。
 4. 真机 L4 全部 `blocked`，本计划只对「静态 + 纯逻辑 + 集成产物」负责。
 5. 数值口径：Java 文件数 / 行数、断言条数一律 `find` / `grep -c` / 脚本输出实测，不抄历史文档。
 

@@ -1,7 +1,7 @@
 # 播放器仓库（fork）全覆盖审计计划 · 2026-11-07
 
 > 对象：`luanmuc/react-native-track-player`（本地 `rntp/`），分支 `v2`
-> **当前基线（2026-11-20 更新）**：**`3f8546d`**「音频焦点 5 条 P1 收口（RT-01~RT-05）」；App 侧锁定同一 sha。本文件 2026-11-07 初版基线为 `eceacb5`，历史结论保留不删。
+> **当前基线（2026-11-23 更新）**：**`669d2ab`**「变异测试 step 名对齐 7 条变异体」；App 侧锁定同一 sha。本文件 2026-11-07 初版基线为 `eceacb5`，历史结论保留不删。
 > 目的：对「我们自己的定制」做一次分维度、可判定、可复现的全覆盖审计，不是对上游代码做泛读
 > 方法继承自 App（89 维）与音源（96 维）两轮：**不采信任何历史表述**，逐条回代码定位；能跑的就构造真实运行场景，跑不了的标 `blocked` 并写清原因
 
@@ -25,7 +25,7 @@
 | 级别 | 含义 | 本仓库可行性 |
 |---|---|---|
 | L0 | 静态：读代码 + 交叉比对 + 资源清单核对 | ✅ 全覆盖 |
-| L1 | 编译：`tsc` 产出 `lib/`、Java 语法/依赖可解析 | ✅ `tsc -p` 已实测可跑（App 的 typescript） |
+| L1 | 编译：`tsc` 产出 `lib/`、Java 语法/依赖可解析 | ✅ `yarn typecheck` 已实测 rc=0（本仓 TypeScript 4.9.4，`--noEmit`）；CI 先 `yarn install --frozen-lockfile --ignore-scripts` 再跑 |
 | L2 | 行为：纯函数/状态机级 mock 或最小 Java 桩验证 | ⚠️ 部分可行（拼接、映射、去重可抽函数验；Android 运行时不可起） |
 | L3 | 集成：装进 App 后构建 APK 成功、包内产物核对 | ✅ 可做（打 APK + 解包验证，本仓库已跑通一次） |
 | L4 | 真机：通知栏实际渲染、点击回调、焦点抢占、图标观感 | ⛔ 无真机 → `blocked` |
@@ -267,13 +267,14 @@ grep -rh -A1 "@ReactMethod" android/src/main/java --include=*.java | grep -oE "p
 
 ### 8.2 门禁与工具变化
 
-| 项 | 变化 | 实跑（2026-11-20） |
+| 项 | 变化 | 实跑（2026-11-23） |
 |---|---|---|
-| `scripts/check_audio_focus_policy.js` | 断言 28 → 37 → 58 → **67 条**（2026-11-20 加短打断分级、兜底复核与通用性补修） | **67 通过 / 0 失败** |
-| `scripts/check_pending_slots.js` | **24 条**（2026-11-21 新增，代次簿记：撤销真的能让到点任务失效） | **24 通过 / 0 失败** |
-| `scripts/check_resume_cancel_callsites.js` | **9 处**调用点静态契约（2026-11-21 新增，MusicManager 链路的唯一可守形式） | **9 处齐全** |
-| `scripts/check-java-syntax.js` | 补 `-sourcepath <java 源码根>`，修「同包引用解析不到 → 级联出误导性 illegal parenthesized expression」的长期误报（`MusicManager.execute()` 的 `switch (action.type)` 曾被长期判红）；注入缺分号变异仍被抓 | **0 条语法错误**；5854 条类路径缺失（无 Android SDK）按预期不判红 |
-| `scripts/check_truth_gates.js` | G1 队列 ID 单调（1 处 `AtomicLong`）/ G2 状态比较无裸数字 / G3 AGP 8.6.1 自洽 / G4 `postDelayed` 均具名常量 | **4 条全一致** |
+| `scripts/check_audio_focus_policy.js` | 断言 28 → 37 → 58 → **67 条** | **67 通过 / 0 失败** |
+| `scripts/check_pending_slots.js` | **24 条**（代次簿记：撤销真的能让到点任务失效） | **24 通过 / 0 失败** |
+| `scripts/check_resume_cancel_callsites.js` | **9 处**调用点静态契约 | **9 处齐全** |
+| `scripts/check-java-syntax.js` | `-sourcepath` 修复长期误报 | **19 文件 / 0 条语法错误**；5854 条类路径缺失（无 Android SDK）按预期不判红 |
+| `scripts/check_truth_gates.js` | G1~G4 静态不变量 | **4 条全一致** |
+| `scripts/mutation-test.js` | 7 条变异体 | **7 条全部被抓 / 0 存活** |
 
 ### 8.3 当前缺口（相对本计划 72 维）
 
