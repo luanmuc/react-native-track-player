@@ -7,13 +7,22 @@
 ## 分支与基线
 
 - 开发分支：`v2`
-- App 侧当前锁定的 commit：`141dca5`（2026-11-21 代次簿记；R85 复核 App package.json）。此前锁 `45c384d`（2026-11-19 音频焦点 RT-01~RT-05 五条 P1 收口；更早锁 `12049cd`、更早 `b9ecdab2` 含音频焦点 B 方案状态机。音高桥方法在 `536521c`，App 侧尚未锁到它——`setPlaybackPitch` 对旧 sha 有存在性守卫，装 `b9ecdab2` 时静默跳过、不崩；锁定 `536521c` 后自动生效。更早的 `82e4e21`（b78 起）从 `eceacb5` 升上来，取的是本 fork 2026-11-07 全覆盖审计的修复：焦点续播不覆盖用户暂停、`contentIntent` 补 `FLAG_IMMUTABLE`、服务挂 `PLAYER_CONTROL` 权限、耳机拔出复位音量、归口注释补齐。`eceacb5` 是更早的 b75 基线，本身只追加了 `quality` / `subSource` 两个可选类型字段、未改定制逻辑）
+- App 侧当前锁定的 commit：**本次提交**（2026-11-28 音频卸载参数补丁，同步上游 `755501df`）。此前锁 `141dca5`（2026-11-21 代次簿记；R85 复核 App package.json）。此前锁 `45c384d`（2026-11-19 音频焦点 RT-01~RT-05 五条 P1 收口；更早锁 `12049cd`、更早 `b9ecdab2` 含音频焦点 B 方案状态机。音高桥方法在 `536521c`，App 侧尚未锁到它——`setPlaybackPitch` 对旧 sha 有存在性守卫，装 `b9ecdab2` 时静默跳过、不崩；锁定 `536521c` 后自动生效。更早的 `82e4e21`（b78 起）从 `eceacb5` 升上来，取的是本 fork 2026-11-07 全覆盖审计的修复：焦点续播不覆盖用户暂停、`contentIntent` 补 `FLAG_IMMUTABLE`、服务挂 `PLAYER_CONTROL` 权限、耳机拔出复位音量、归口注释补齐。`eceacb5` 是更早的 b75 基线，本身只追加了 `quality` / `subSource` 两个可选类型字段、未改定制逻辑）
 - 本文件里其余各条后面的短 sha 是**该条定制落地时的历史提交**，不是当前基线，改动时以本条为准
 
 > 上游官方已不再维护 `v2` 分支（最新为 v5，Android 侧已重写为 Kotlin）。
 > 因此本 fork **不做上游跟进**：任何上游变更都要按本文件的定制清单逐条重放，无法直接 merge。
 
 ## 定制清单
+
+### 音频卸载参数（2026-11-28，同步上游 `755501df`）
+
+- **原写法**：只有 `audioOffload=true` 才设置 `TrackSelectionParameters`，且带 `setIsSpeedChangeSupportRequired(true)`——要求音轨支持变速。
+- **问题**：开卸载时，部分设备/编码挑不到满足「支持变速」的音轨，表现为没声音/播放失败或被降级；这正是 App 侧 v1.9.3 又把卸载默认关掉的原因之一。
+- **现写法**：无论开关都显式设置一次参数——开时 `AUDIO_OFFLOAD_MODE_ENABLED`，关时 `AUDIO_OFFLOAD_MODE_DISABLED`；`setIsGaplessSupportRequired` / `setIsSpeedChangeSupportRequired` 两个约束注释掉。
+- **等价性**：App 默认传 `audioOffload:false`；media3 1.8.0 的 `AudioOffloadPreferences` 默认也是 DISABLED，因此默认用户行为不变，仅改善「手动开卸载」的兼容性。
+- **验证方式**：与上游 `755501df` 逐行比对语义一致（media3 版本同为 1.8.0，常量存在性由上游同版本构建背书）；Java 侧无本地 SDK，最终以 App CI 的 Android 编译 + 开/关卸载真机各一轮为准。
+
 
 ### audioSessionId 桥方法（b161 需求，`4e2cb01` 之后新增）
 

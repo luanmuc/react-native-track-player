@@ -503,27 +503,31 @@ public class MusicManager {
                 .setWakeMode(WAKE_MODE_NONE)
                 .build();
 
-        if (shouldEnableAudioOffload) {
-          TrackSelectionParameters trackSelectionParameters = player.getTrackSelectionParameters().buildUpon()
-            .setAudioOffloadPreferences(new TrackSelectionParameters.AudioOffloadPreferences.Builder()
-              .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
-            //   .setIsGaplessSupportRequired(true)
-              .setIsSpeedChangeSupportRequired(true)
-              .build())
-            .build();
-          player.setTrackSelectionParameters(trackSelectionParameters);
-          // player.addAudioOffloadListener(new ExoPlayer.AudioOffloadListener() {
-          //     @Override
-          //     public void onSleepingForOffloadChanged(boolean isSleepingForOffload) {
-          //         Log.d(Utils.LOG, "onSleepingForOffloadChanged: " + isSleepingForOffload);
-          //     }
+        // lx-music fork（2026-11-28，同步上游 755501df）：音频卸载偏好改为始终显式设置。
+        // 旧写法只在开启卸载时设置，且要求音轨支持变速——部分设备/编码挑不到轨道，开了卸载反而没声音。
+        // 现在关闭时也显式写 DISABLED，并去掉变速/无缝约束（两者都是卸载模式下的附加过滤条件）。
+        TrackSelectionParameters trackSelectionParameters = player.getTrackSelectionParameters().buildUpon()
+                .setAudioOffloadPreferences(new TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(
+                                shouldEnableAudioOffload
+                                        ? TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                                        : TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                        // .setIsGaplessSupportRequired(true)
+                        // .setIsSpeedChangeSupportRequired(true)
+                        .build())
+                .build();
+        player.setTrackSelectionParameters(trackSelectionParameters);
+        // player.addAudioOffloadListener(new ExoPlayer.AudioOffloadListener() {
+        //     @Override
+        //     public void onSleepingForOffloadChanged(boolean isSleepingForOffload) {
+        //         Log.d(Utils.LOG, "onSleepingForOffloadChanged: " + isSleepingForOffload);
+        //     }
 
-          //     @Override
-          //     public void onOffloadedPlayback(boolean isOffloadedPlayback) {
-          //         Log.d(Utils.LOG, "onOffloadedPlayback: " + isOffloadedPlayback);
-          //     }
-          // });
-        }
+        //     @Override
+        //     public void onOffloadedPlayback(boolean isOffloadedPlayback) {
+        //         Log.d(Utils.LOG, "onOffloadedPlayback: " + isOffloadedPlayback);
+        //     }
+        // });
 
         // player.addAnalyticsListener(new EventLogger(null));
 
