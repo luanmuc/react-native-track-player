@@ -292,7 +292,12 @@ public final class AudioFocusPolicy {
         break;
 
       case USER_PLAY:
-        // 用户接管：清掉欠账与"用户暂停"标记，之后 GAIN 不得再抢先恢复
+        // 用户接管：先恢复被鸭低的音量（否则 USER_PAUSE → USER_PLAY 会让音量永久卡 25%），
+        // 再清掉欠账与"用户暂停"标记，之后 GAIN 不得再抢先恢复。
+        if (ducked) {
+          out.add(Action.volume(volumeBeforeDuck));
+          ducked = false;
+        }
         resumePending = false;
         userPaused = false;
         phase = Phase.NORMAL;
@@ -379,6 +384,37 @@ public final class AudioFocusPolicy {
         break;
     }
     return out;
+  }
+
+  /**
+   * 压低期间程序（淡入淡出/初始化）更新基准音量：保留 duck 状态，仅更新恢复目标，
+   * 避免恢复时用旧的 volumeBeforeDuck 覆盖程序已设的新音量。
+   */
+  public void updateBaseVolume(float volume) {
+    if (ducked) volumeBeforeDuck = clamp01(volume);
+  }
+
+  /**
+   * 关闭「临时打断压低」开关时立即解除 duck：返回应恢复到播放器的音量；未处于 duck 时返回 -1。
+   * 通话打断（INTERRUPTED）期间的欠账与 phase 保留，只恢复音量。
+   */
+  public float restoreDuck() {
+    if (!ducked) return -1f;
+    float restore = volumeBeforeDuck;
+    ducked = false;
+    if (phase == Phase.DUCKED) {
+      phase = Phase.NORMAL;
+      resumePending = false;
+      userPaused = false;
+    }
+    return restore;
+  }
+
+  private static float clamp01(float v) {
+    if (Float.isNaN(v)) return 1f;
+    if (v < 0f) return 0f;
+    if (v > 1f) return 1f;
+    return v;
   }
 
   /** 开关全关（用户选择完全不接管焦点）时调用：只复位，不产出动作 */

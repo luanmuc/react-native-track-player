@@ -217,6 +217,15 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
     }
 
     @ReactMethod
+    public void updateFocusOptions(ReadableMap data, final Promise callback) {
+        final Bundle bundle = Arguments.toBundle(data);
+        waitForConnection(() -> {
+            binder.updateFocusOptions(bundle);
+            callback.resolve(null);
+        });
+    }
+
+    @ReactMethod
     public void add(ReadableArray tracks, final Integer insertBeforeIndex, final Promise callback) {
         final ArrayList bundleList = Arguments.toList(tracks);
 
@@ -398,7 +407,8 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
     @ReactMethod
     public void play(final Promise callback) {
         waitForConnection(() -> {
-            binder.getPlayback().play();
+            // P2-5：用户播放必须先派发 USER_PLAY（清 userPaused / INTERRUPTED 欠账并恢复 duck 音量）
+            binder.playByUser();
             callback.resolve(null);
         });
     }
@@ -414,8 +424,9 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
     @ReactMethod
     public void stop(final Promise callback) {
         waitForConnection(() -> {
-            // RT-04：停止同样要撤销待续播
+            // RT-04：停止同样要撤销待续播；P1-2：同时复位焦点策略并恢复 duck 音量
             binder.cancelPendingResume();
+            binder.resetFocus();
             binder.getPlayback().stop();
             callback.resolve(null);
         });
@@ -436,6 +447,15 @@ public class MusicModule extends ReactContextBaseJavaModule implements ServiceCo
             // lx-music fork: JS 的 setVolume 被 App 用作逐帧淡入/淡出，属程序行为，
             // 不能标记成"用户改音量"（否则会清掉焦点策略的 duck 标记）
             binder.setProgrammaticVolume(volume);
+            callback.resolve(null);
+        });
+    }
+
+    @ReactMethod
+    public void setUserVolume(final float volume, final Promise callback) {
+        waitForConnection(() -> {
+            // P2-4：用户可调音量（播放详情滑块）走 USER_VOLUME 事件；setVolume 仍是程序/淡入淡出路径
+            binder.setUserVolume(volume);
             callback.resolve(null);
         });
     }

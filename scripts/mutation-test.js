@@ -4,7 +4,7 @@
  *
  * 目的：证明两组断言不是摆设——把关键判据改坏，断言必须变红。
  * 覆盖两个目标：
- *  - AudioFocusPolicy（67 条assertion）：焦点决策逻辑
+ *  - AudioFocusPolicy（{assertion} 条assertion）：焦点决策逻辑
  *  - PendingSlots（24 条assertion）：撤销真的能让到点任务失效（RT-01/RT-04 的后半段）
  *
  * 做法：对每条变异体「原地改写源文件 → 跑对应的门禁脚本 → 原文覆写还原」，
@@ -13,7 +13,7 @@
  * 纪律：
  *  - 任何一条变异「改完仍然全绿」都算红：说明该缺陷没有任何断言覆盖。
  *  - 还原用原文覆写而不是 git checkout，避免用户工作区有未提交修改时被误伤。
- *  - 收尾必须复跑两组基线，必须回到 67/0 与 24/0。
+ *  - 收尾必须复跑两组基线，必须回到焦点策略全绿与 24/0。
  *
  * 运行方式：node scripts/mutation-test.js（需要 javac / java 在 PATH）
  */
@@ -54,10 +54,10 @@ const MUTANTS = [
     id: 'M2',
     target: POLICY,
     check: CHECK_POLICY,
-    name: '兜底复核在 NORMAL 直接短路',
-    defect: 'USER_PLAY 清 phase 后音量永久卡 25%（G2）',
-    old: '        if (phase == Phase.LOST) break;\n        if (ducked) {\n          out.add(Action.volume(volumeBeforeDuck));\n          ducked = false;\n        }\n        // phase 已被 USER_PLAY',
-    new: '        if (phase == Phase.LOST || phase == Phase.NORMAL) break;\n        if (ducked) {\n          out.add(Action.volume(volumeBeforeDuck));\n          ducked = false;\n        }\n        // phase 已被 USER_PLAY'
+    name: 'USER_PLAY 不恢复 duck 音量',
+    defect: 'USER_PAUSE → USER_PLAY 或压低期间点播放后音量永久卡 25%（G2/P1-3）',
+    old: '      case USER_PLAY:\n        // 用户接管：先恢复被鸭低的音量（否则 USER_PAUSE → USER_PLAY 会让音量永久卡 25%），\n        // 再清掉欠账与"用户暂停"标记，之后 GAIN 不得再抢先恢复。\n        if (ducked) {\n          out.add(Action.volume(volumeBeforeDuck));\n          ducked = false;\n        }',
+    new: '      case USER_PLAY:\n        // 用户接管：故意去掉恢复音量的动作（变异体）'
   },
   {
     id: 'M3',

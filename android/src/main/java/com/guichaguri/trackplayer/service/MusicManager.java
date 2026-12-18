@@ -16,12 +16,15 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiManager.WifiLock;
+import android.os.Build;
 import android.os.Bundle;
 import android.support.v4.media.session.PlaybackStateCompat;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.os.PowerManager.WakeLock;
 import android.util.Log;
+
+import java.util.List;
 
 import com.guichaguri.trackplayer.service.focus.AudioFocusPolicy;
 import com.guichaguri.trackplayer.service.focus.PendingSlots;
@@ -76,9 +79,6 @@ public class MusicManager {
      * 任务到点先问一次「我还是当前那一条吗」，撤销才能真正生效（RT-01/RT-04）。
      */
     private final PendingSlots pendingSlots = new PendingSlots();
-    /** 兜底复核已重试次数，避免对方长期占用时无限自我打断 */
-    private int recheckAttempts = 0;
-    private static final int RECHECK_MAX_ATTEMPTS = 2;
 
     // 两个子行为开关（仅在 handleAudioFocus 为 true 时才有意义）
     private boolean autoResumeAfterInterrupt = true;   // 临时打断结束后是否自动续播
@@ -107,9 +107,16 @@ public class MusicManager {
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            // lx-music fork: 耳机拔线/蓝牙断开交给策略处理（复位压低音量 + 明确不续播，避免挂断电话后外放）
-            dispatch(AudioFocusPolicy.Event.NOISY_DISCONNECTED);
-            service.emit(MusicEvents.BUTTON_PAUSE, null);
+            // lx-music fork: 耳机拔线/蓝牙断开交给策略处理（复位压低音量 + 明确不续播，避免挂断电话后外放）。
+            // P2-7：不再无条件 emit BUTTON_PAUSE —— 旧实现会把策略刚判定的「外设仍在位（蓝牙抖动豁免）」
+            // 又经 JS RemotePause 回调 pauseByUser 抵消，导致音乐被永久暂停。
+            if (handleAudioFocus) {
+                dispatch(AudioFocusPolicy.Event.NOISY_DISCONNECTED);
+            } else {
+                // 关闭焦点接管时仍保留拔线暂停的安全行为；直接原生暂停，不再绕 JS
+                ExoPlayback pb = getPlayback();
+                if (pb != null) pb.pause();
+            }
         }
     };
 
@@ -133,7 +140,18 @@ public class MusicManager {
     }
 
     /**
-     * lx-music fork: 用户主动改音量（替代 MusicModule 里直接 setVolume）。
+     * lx-music fork: 用户主动播放的统一入口（P2-5）。
+     * 必须先派发 USER_PLAY 再起播：清掉 userPaused / INTERRUPTED 欠账，并在 ducked 时恢复音量；
+     * 否则 NOISY_DISCONNECTED 或 RECHECK_DENIED 之后手动点播放，下一次 GAIN 仍被旧状态拦下。
+     */
+    public void playByUser() {
+        dispatch(AudioFocusPolicy.Event.USER_PLAY);
+        ExoPlayback pb = getPlayback();
+        if (pb != null) pb.play();
+    }
+
+    /**
+     * lx-music fork: 用户主动改音量（App 播放详情音量滑块经 setUserVolume 桥进来）。
      * 目的：让策略知道「音量已被用户接管」，避免打断结束的 GAIN 用旧值覆盖用户新调的音量。
      */
     public void setUserVolume(float volume) {
@@ -143,17 +161,24 @@ public class MusicManager {
     }
 
     /**
-     * lx-music fork: 程序改音量（淡入/淡出/睡前淡出/恢复用户设定值）。
+     * lx-music fork: 程序改音量（淡入/淡出/睡前淡出/初始化设定值）。
      *
      * <p>**不得**走 {@link #setUserVolume}：App 用 `TrackPlayer.setVolume` 做逐帧淡入，
      * 每帧都会打到 JS→native 的 `setVolume`，若每次都 dispatch `USER_VOLUME`，
-     * 策略会认为「用户在调音量」并清掉 duck 标记 —— 表现为打断时压不下去、
-     * 或压低后音量永久停在 25%。App 侧没有用户可调的 player.volume 控件
-     * （用户调的是系统媒体音量，属 stream volume，与 `pb.setVolume` 无关）。
+     * 策略会认为「用户在调音量」并清掉 duck 标记 —— 表现为打断时压不下去。
+     * 但程序音量也不能在 duck 期间绕过压低（淡入每帧会把音量顶回 100%）：duck 期间
+     * 以新基准 × DUCK_RATIO 应用，并更新策略恢复基准，GAIN 时恢复到最新基准。
      */
     public void setVolumeInternal(float volume) {
         ExoPlayback pb = getPlayback();
-        if (pb != null) pb.setVolume(volume);
+        if (pb == null) return;
+        float base = Float.isNaN(volume) ? 1f : Math.max(0f, Math.min(1f, volume));
+        if (handleAudioFocus && focusPolicy.isDucked()) {
+            focusPolicy.updateBaseVolume(base);
+            pb.setVolume(base * AudioFocusPolicy.DUCK_RATIO);
+        } else {
+            pb.setVolume(base);
+        }
     }
 
     /** 采集播放器快照；playback 为空时给一个"什么都不是"的安全快照 */
@@ -190,9 +215,46 @@ public class MusicManager {
      *   <li>任何异常都按「不在位」处理，宁可暂停也不外放。</li>
      * </ol>
      */
+    private static boolean isExternalAudioDeviceType(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case AudioDeviceInfo.TYPE_BLE_HEADSET:
+            case AudioDeviceInfo.TYPE_BLE_SPEAKER:
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private boolean hasExternalAudioDevice() {
         if (audioManager == null) return false;
+        // API 33+：按 USAGE_MEDIA 查询「当前活跃输出路由」。getDevices(GET_DEVICES_OUTPUTS)
+        // 会把已配对但未激活的蓝牙设备也算进来，真断线时误判为在位 → 不暂停 → 从扬声器外放。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build();
+                List<AudioDeviceInfo> activeDevices = audioManager.getAudioDevicesForAttributes(attrs);
+                if (activeDevices != null) {
+                    for (AudioDeviceInfo d : activeDevices) {
+                        if (isExternalAudioDeviceType(d.getType())) return true;
+                    }
+                    return false;
+                }
+            } catch (Exception ignored) {
+                // 个别 ROM 未实现/抛异常时退回旧版保守判定
+            }
+        }
+        // API < 33 或新 API 异常：先用 deprecated 的当前路由布尔值，再枚举兜底并覆盖 LE/USB
         try {
             if (audioManager.isBluetoothA2dpOn()) return true;
             if (audioManager.isBluetoothScoOn()) return true;
@@ -208,20 +270,7 @@ public class MusicManager {
         }
         if (outs == null) return false;
         for (AudioDeviceInfo d : outs) {
-            switch (d.getType()) {
-                case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
-                case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
-                case AudioDeviceInfo.TYPE_BLE_HEADSET:
-                case AudioDeviceInfo.TYPE_BLE_SPEAKER:
-                case AudioDeviceInfo.TYPE_WIRED_HEADSET:
-                case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
-                case AudioDeviceInfo.TYPE_USB_HEADSET:
-                case AudioDeviceInfo.TYPE_USB_DEVICE:
-                case AudioDeviceInfo.TYPE_USB_ACCESSORY:
-                    return true;
-                default:
-                    break;
-            }
+            if (isExternalAudioDeviceType(d.getType())) return true;
         }
         return false;
     }
@@ -255,9 +304,12 @@ public class MusicManager {
             pendingResume = null;
             if (!pendingSlots.isResumeCurrent(token)) return;
             pendingSlots.disarmResume();
+            // P2-6：缓冲中打断经 pause() 后 ExoPlayback 状态映射为 STATE_CONNECTING(8)，
+            // 原来只认 STATE_PAUSED(2) 会把该续播的场景直接跳过 → 永远不恢复。
             if (playback != null && hasAudioFocus
                     && focusPolicy.getPhase() == AudioFocusPolicy.Phase.NORMAL
-                    && playback.getState() == PlaybackStateCompat.STATE_PAUSED) playback.play();
+                    && (playback.getState() == PlaybackStateCompat.STATE_PAUSED
+                        || playback.getState() == PlaybackStateCompat.STATE_CONNECTING)) playback.play();
         };
         h.postDelayed(pendingResume, delayMs);
     }
@@ -281,6 +333,14 @@ public class MusicManager {
      * AUDIOFOCUS_GAIN 就永远不来，播放器会一直停在暂停态或 25% 音量。
      * 到点后先放弃再重新申请焦点——hasAudioFocus 只是本地记账，对方不还时它仍是 true，
      * 直接 request 是空操作，必须先 abandon 才能让系统真的重新判给我们。
+     *
+     * <p>2026-12-18 修复长打断：
+     * <ul>
+     *   <li>通话/响铃期间**不放弃焦点栈**（放弃后就收不到通话结束的 GAIN，通话中重新申请也必然被拒），
+     *       只做低频巡检，等系统 GAIN 或通话结束后再走“放弃→重申请”收尾；</li>
+     *   <li>非通话长占用（闹钟、长视频）每次复核失败仍降级暂停（RECHECK_DENIED）并**无限续排**，
+     *       对方释放后下一次复核成功即可自动续播，不再在 3 次后永久放弃。</li>
+     * </ul>
      */
     private void scheduleRecheck(long delayMs) {
         Handler h = getHandler();
@@ -294,20 +354,19 @@ public class MusicManager {
             if (playback == null || !handleAudioFocus) return;
             AudioFocusPolicy.Phase phase = focusPolicy.getPhase();
             if (phase == AudioFocusPolicy.Phase.NORMAL || phase == AudioFocusPolicy.Phase.LOST) return;
+            if (isInCall()) {
+                // 通话中不 abandon 焦点栈：保持系统侧焦点持有，等挂断后的 GAIN（或通话结束后的复核）
+                scheduleRecheck(delayMs);
+                return;
+            }
             abandonAudioFocus();
             if (requestAudioFocus()) {
-                recheckAttempts = 0;
                 dispatch(AudioFocusPolicy.Event.FOCUS_RECHECK);
                 return;
             }
-            // 对方仍持有（闹钟、长通话、长视频）：继续压低出声不合适，降级为暂停
+            // 对方仍持有（长视频等）：继续压低出声不合适，降级为暂停并保留欠账
             dispatch(AudioFocusPolicy.Event.RECHECK_DENIED);
-            if (recheckAttempts < RECHECK_MAX_ATTEMPTS) {
-                recheckAttempts++;
-                scheduleRecheck(delayMs);
-            } else {
-                recheckAttempts = 0;
-            }
+            scheduleRecheck(delayMs);
         };
         h.postDelayed(pendingRecheck, delayMs);
     }
@@ -319,15 +378,23 @@ public class MusicManager {
         Handler h = getHandler();
         if (h != null) h.removeCallbacks(pendingRecheck);
         pendingRecheck = null;
-        recheckAttempts = 0;
     }
 
     /**
      * RT-03：三个焦点开关的运行时更新通道。
      * 原来只在 createLocalPlayback（setupPlayer）读一次，设置页改了不重建播放器就完全不生效。
      * 只覆盖 bundle 里显式给出的键，避免 App 不传时把用户已关的开关回退成默认 true。
+     *
+     * <p>2026-12-18 补齐清理动作（P2-8）：
+     * <ul>
+     *   <li>关闭 handleAudioFocus：立即恢复 duck 音量、撤销排队任务、策略复位并释放焦点；</li>
+     *   <li>关闭 autoResumeAfterInterrupt：撤销已排队的续播；</li>
+     *   <li>关闭 duckOnTransientDuck：若正 ducked，立即恢复音量并清 duck 状态；</li>
+     *   <li>重新打开 handleAudioFocus 且当前在播：补一次焦点申请（失败走 FOCUS_DENIED 暂停）。</li>
+     * </ul>
      */
     public void updateFocusOptions(android.os.Bundle bundle) {
+        boolean previousHandle = this.handleAudioFocus;
         if (bundle.containsKey("handleAudioFocus")) {
             this.handleAudioFocus = bundle.getBoolean("handleAudioFocus", true);
         }
@@ -338,6 +405,26 @@ public class MusicManager {
             this.duckOnTransientDuck = bundle.getBoolean("duckOnTransientDuck", true);
         }
         focusPolicy.configure(autoResumeAfterInterrupt, duckOnTransientDuck);
+
+        if (previousHandle && !handleAudioFocus) {
+            resetFocus();
+            abandonAudioFocus();
+            return;
+        }
+        if (!previousHandle && handleAudioFocus) {
+            focusPolicy.reset();
+            if (playback != null && playback.isPlayingNow() && !requestAudioFocus()) {
+                dispatch(AudioFocusPolicy.Event.FOCUS_DENIED);
+            }
+        }
+        if (!autoResumeAfterInterrupt) {
+            cancelPendingResume();
+        }
+        if (!duckOnTransientDuck && focusPolicy.isDucked()) {
+            float restored = focusPolicy.restoreDuck();
+            if (restored >= 0f && playback != null) playback.setVolume(restored);
+            if (focusPolicy.getPhase() == AudioFocusPolicy.Phase.NORMAL) cancelPendingRecheck();
+        }
     }
 
     /**
@@ -435,9 +522,9 @@ public class MusicManager {
     }
 
     private void abandonAudioFocus() {
-        if (!handleAudioFocus) return;
+        // 不按 handleAudioFocus 早退：运行时从开启切到关闭时仍需把已持有的焦点还回去
         if (hasAudioFocus) {
-            audioManager.abandonAudioFocus(audioFocusListener);
+            if (audioManager != null) audioManager.abandonAudioFocus(audioFocusListener);
             hasAudioFocus = false;
         }
     }
@@ -463,8 +550,10 @@ public class MusicManager {
     }
 
     public void switchPlayback(ExoPlayback playback) {
-        // RT-04：换播放器时旧实例上的续播任务必须撤销，否则会去 play 已销毁的对象
+        // RT-04：换播放器时旧实例上的续播/复核任务必须撤销，并恢复 duck 音量、复位策略，
+        // 否则旧实例销毁后策略仍残留 ducked/phase 污染新实例。
         cancelPendingResume();
+        resetFocus();
         if(this.playback != null) {
             this.playback.stop();
             this.playback.destroy();
@@ -595,8 +684,9 @@ public class MusicManager {
         if(wakeLock.isHeld()) wakeLock.release();
         if(wifiLock != null && wifiLock.isHeld()) wifiLock.release();
 
+        // P1-2：stop 路径统一复位策略（恢复 duck 音量 + 撤销续播/复核任务），再释放焦点
+        resetFocus();
         abandonAudioFocus(); // lx-music fork: 释放音频焦点
-        cancelPendingRecheck(); // 兜底复核一并撤销，避免 stopped 态再自己抢焦点
 
         if (playback != null && playback.shouldAutoUpdateMetadata())
             metadata.setActive(false);
@@ -775,8 +865,16 @@ public class MusicManager {
     public void destroy() {
         Log.d(Utils.LOG, "Releasing service resources...");
 
-        // lx-music fork: 销毁前释放焦点并复位策略状态（原来这段是注释掉的，Service 重建后会带脏状态）
-        dispatch(AudioFocusPolicy.Event.SERVICE_DESTROY);
+        // lx-music fork: 销毁前释放焦点并复位策略状态（原来这段是注释掉的，Service 重建后会带脏状态）；
+        // 同时撤销所有排队任务，避免销毁后到点仍触发 play/recheck
+        cancelPendingResume();
+        cancelPendingRecheck();
+        if (handleAudioFocus) {
+            dispatch(AudioFocusPolicy.Event.SERVICE_DESTROY);
+        } else {
+            resetFocus();
+        }
+        abandonAudioFocus();
 
         // Stop receiving audio becoming noisy events
         if(receivingNoisyEvents) {

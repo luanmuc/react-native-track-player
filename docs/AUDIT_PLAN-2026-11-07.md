@@ -269,7 +269,7 @@ grep -rh -A1 "@ReactMethod" android/src/main/java --include=*.java | grep -oE "p
 
 | 项 | 变化 | 实跑（2026-11-23） |
 |---|---|---|
-| `scripts/check_audio_focus_policy.js` | 断言 28 → 37 → 58 → **67 条** | **67 通过 / 0 失败** |
+| `scripts/check_audio_focus_policy.js` | 断言 28 → 37 → 58 → 67 → **85 条**（2026-12-18 审计修复 +18） | **85 通过 / 0 失败** |
 | `scripts/check_pending_slots.js` | **24 条**（代次簿记：撤销真的能让到点任务失效） | **24 通过 / 0 失败** |
 | `scripts/check_resume_cancel_callsites.js` | **9 处**调用点静态契约 | **9 处齐全** |
 | `scripts/check-java-syntax.js` | `-sourcepath` 修复长期误报 | **19 文件 / 0 条语法错误**；5854 条类路径缺失（无 Android SDK）按预期不判红 |
@@ -284,3 +284,24 @@ grep -rh -A1 "@ReactMethod" android/src/main/java --include=*.java | grep -oE "p
 | 单元测试框架 | 无 `__tests__`/`test` 目录，只有 2 个脚本化门禁（java 语法 + 焦点策略） | 保持脚本形态；新增纯逻辑优先抽到策略类，再进 `AudioFocusPolicyTest` |
 | 真机 L4（通知栏渲染/点击/焦点抢占/僵尸通知/图标观感） | 无 adb / 无 KVM | 继续 `blocked`，不写成通过 |
 | 上游全量 diff | 仓库无 upstream remote 与完整 tag 基线 | 只做定制集中度定性（H6 降级），不宣称覆盖率 |
+
+
+---
+
+## 九、2026-12-18 播放器 / 音频焦点审计修复（P1-1~P3-9）
+
+> 归档报告：`work/2026-12-18-player-focus-audit/AUDIT_REPORT.md`。本轮修复 7 项代码缺陷 + 1 项运行时通道半成品 + 1 项门禁问题。
+
+| 项 | 缺陷（修复前） | 修复点 | 守的断言 / 证据 |
+|---|---|---|---|
+| P1-1 | 复核耗尽（`RECHECK_MAX_ATTEMPTS=2`）后丢掉焦点栈位置，长通话/闹钟结束不续播 | 通话中不 `abandonAudioFocus` 只续排；非通话失败 `RECHECK_DENIED` 后无限续排 | `FocusFixProbe` 连续 10 次 RECHECK_DENIED 仍保留欠账；策略断言新增续播用例 |
+| P1-2 | duck 期间 stop/切歌不复位策略、不还音量，音量卡 25% | `switchPlayback` 先撤销续播并 `resetFocus()`；`onStop`/`destroy` 清理焦点与待办 | `check_resume_cancel_callsites` 9/9；`FocusFixProbe` |
+| P1-3 | duck 期间用户暂停再播只清标记不恢复音量 | `USER_PLAY` 若 ducked 产出 `Action.volume(volumeBeforeDuck)` 并清标记 | 策略断言 + M2 变异（78/7） |
+| P2-4 | 滑块被当程序音量，`USER_VOLUME` 不触发；duck 被 GAIN/复核覆盖 | 新增 `setUserVolume` 桥；duck 期间程序音量按 `base*DUCK_RATIO` 应用并 `updateBaseVolume`；App 滑块改接用户桥 | `FocusFixProbe` 基准 0.8 恢复；App `check_volume_fade` 41/0 |
+| P2-5 | `USER_PLAY` 生产路径未派发；noisy 无条件 `BUTTON_PAUSE` | `play()` 改走 `playByUser()`；noisy 走 `NOISY_DISCONNECTED`（禁用时原生暂停） | `FocusFixProbe` NOISY 后 USER_PLAY；`check_player_utils_runtime` 9/0 |
+| P2-6 | 缓冲中打断续播只认 `STATE_PAUSED` | `scheduleResume` 接受 `STATE_PAUSED || STATE_CONNECTING` | 策略断言 |
+| P2-7 | 活跃路由用旧枚举可能误判蓝牙在位 | API 33+ `getAudioDevicesForAttributes`；旧 API 回退并覆盖 LE/USB 类型 | `isExternalAudioDeviceType` 接线探针 |
+| P2-8 | 三个焦点开关运行时更新无清理；App 未接线 | `updateFocusOptions` 补释放/补请求/撤销续播/`restoreDuck`；App 监听设置即时调用并改三语提示 | `FocusFixProbe` restoreDuck；`fix_wiring_probe.py` |
+| P3-9 | `docs-audit` 红项仍退出 0、App lock sha 未真校 | 规则2 比对 HEAD 与 App lock（支持 `本次提交` 自指），红项 `exit 1`；符号表 21 个 | `fix_wiring_probe` 假 lock rc=1 / 真 lock rc=0 |
+
+**实跑（2026-12-18）**：策略 **85/0**、`check_pending_slots` **24/0**、`check_resume_cancel_callsites` **9/9**、`check_truth_gates` **4/0**、Java 语法 19 文件 / 0 错、`yarn typecheck` rc=0、`mutation-test` **7/7**、`docs-audit --dry-run` 0 红 / 0 黄；`FocusFixProbe` 7 项 PASS、`fix_wiring_probe.py` ALL PASS。版本 **2.1.2-lx.6**。

@@ -89,6 +89,18 @@ public class MusicBinder extends Binder {
       manager.pauseByUser();
     }
 
+    // lx-music fork（P2-5）：JS/通知栏的用户播放统一走 manager.playByUser()，
+    // 先派发 USER_PLAY 清掉 userPaused / INTERRUPTED 欠账再起播
+    public void playByUser() {
+        manager.playByUser();
+    }
+
+    // 2026-12-18（P2-8）：焦点开关专用运行时更新通道，不走 MetadataManager.updateOptions，
+    // 避免只改焦点开关时把通知栏按钮 capabilities 重置为空
+    public void updateFocusOptions(Bundle bundle) {
+        manager.updateFocusOptions(bundle);
+    }
+
     // RT-04：让上层（reset / stop）能撤销已排队的续播
     public void cancelPendingResume() {
         manager.cancelPendingResume();

@@ -266,13 +266,14 @@ public final class AudioFocusPolicyTest {
     expect("二次打断：不再重复压低", !has(second, AudioFocusPolicy.A_SET_VOLUME));
     expect("二次打断：原始音量仍记作 0.6", Math.abs(p.getVolumeBeforeDuck() - 0.6f) < 0.001f);
 
-    // 29. 用户在压低期间按了播放（phase 被清成 NORMAL）→ 复核仍要收回音量
+    // 29. 用户在压低期间按了播放 → USER_PLAY 自身立即恢复音量并清 duck（G2/P1-3）
     p = new AudioFocusPolicy();
     p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
-    p.handle(Event.USER_PLAY, PLAYING_AT_60);
+    a = p.handle(Event.USER_PLAY, PLAYING_AT_60);
+    expect("复核：USER_PLAY 立即恢复被压低的音量", Math.abs(volumeOf(a) - 0.6f) < 0.001f);
+    expect("复核：USER_PLAY 清掉 ducked", !p.isDucked());
     a = p.handle(Event.FOCUS_RECHECK, PLAYING_AT_60);
-    expect("复核：NORMAL 但音量仍压着时也要收回", Math.abs(volumeOf(a) - 0.6f) < 0.001f);
-    expect("复核：这种情况不触发续播", !has(a, AudioFocusPolicy.A_SCHEDULE_RESUME));
+    expect("复核：USER_PLAY 后复核空操作", a.isEmpty());
 
     // 30. 对方长期占用（闹钟/长视频）：复核失败要降级为暂停，不能继续以低音量出声
     p = new AudioFocusPolicy();
@@ -291,6 +292,63 @@ public final class AudioFocusPolicyTest {
     p.handle(Event.USER_PAUSE, PAUSED);
     a = p.handle(Event.FOCUS_RECHECK, PAUSED);
     expect("长占用：用户暂停过则不复活", !has(a, AudioFocusPolicy.A_SCHEDULE_RESUME));
+
+    // ═══ 2026-12-18 播放器/焦点审计修复（P1-3 / P2-4 / P2-8）═══
+    // 32. P1-3：压低期间用户暂停，再按播放 → USER_PLAY 必须恢复音量，不能永久卡 25%；之后还能再次压低
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    p.handle(Event.USER_PAUSE, PLAYING_AT_60);
+    a = p.handle(Event.USER_PLAY, PLAYING_AT_60);
+    expect("P1-3：DUCK 期间暂停再播放立即恢复音量", Math.abs(volumeOf(a) - 0.6f) < 0.001f);
+    expect("P1-3：USER_PLAY 后 ducked=false 且 phase=NORMAL", !p.isDucked() && p.getPhase() == AudioFocusPolicy.Phase.NORMAL);
+    a = p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    expect("P1-3：恢复后新一轮 CAN_DUCK 仍能正常压低", has(a, AudioFocusPolicy.A_SET_VOLUME)
+            && Math.abs(volumeOf(a) - 0.6f * AudioFocusPolicy.DUCK_RATIO) < 0.001f);
+
+    // 33. P1-3 对照：压低期间直接 USER_PLAY（无暂停）也恢复音量
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    a = p.handle(Event.USER_PLAY, PLAYING_AT_60);
+    expect("P1-3：DUCK 期间直接 USER_PLAY 也恢复正常音量", Math.abs(volumeOf(a) - 0.6f) < 0.001f && !p.isDucked());
+
+    // 34. P2-4：duck 期间程序更新基准音量（淡入/设置）→ 恢复目标跟随新基准
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    p.updateBaseVolume(0.8f);
+    expect("P2-4：更新基准不解除 duck", p.isDucked());
+    expect("P2-4：volumeBeforeDuck 更新为 0.8", Math.abs(p.getVolumeBeforeDuck() - 0.8f) < 0.001f);
+    a = p.handle(Event.GAIN, PLAYING_AT_60);
+    expect("P2-4：GAIN 恢复到最新基准 0.8 而非旧 0.6", Math.abs(volumeOf(a) - 0.8f) < 0.001f);
+
+    // 35. P2-4：非 duck 状态下 updateBaseVolume 不改写任何状态；越界值夹到 [0,1]
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    p.updateBaseVolume(2.5f);
+    expect("P2-4：更新基准夹到 1.0", Math.abs(p.getVolumeBeforeDuck() - 1.0f) < 0.001f);
+    p.updateBaseVolume(Float.NaN);
+    expect("P2-4：NaN 基准保守回到 1.0", Math.abs(p.getVolumeBeforeDuck() - 1.0f) < 0.001f);
+    a = p.handle(Event.GAIN, PLAYING_AT_60);
+    expect("P2-4：恢复值不越界", volumeOf(a) == 1.0f);
+
+    // 36. P2-8：运行时关闭 duck 开关 → restoreDuck 返回恢复音量并终结 DUCKED 状态
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    p.configure(true, false);
+    float restored = p.restoreDuck();
+    expect("P2-8：restoreDuck 返回原始音量 0.6", Math.abs(restored - 0.6f) < 0.001f);
+    expect("P2-8：restoreDuck 后不再 ducked 且回到 NORMAL", !p.isDucked() && p.getPhase() == AudioFocusPolicy.Phase.NORMAL);
+    expect("P2-8：二次 restoreDuck 返回 -1（无 duck 可恢复）", p.restoreDuck() == -1f);
+
+    // 37. P2-8：INTERRUPTED 期间仍有 duck 时只恢复音量，不抹掉欠账
+    p = new AudioFocusPolicy();
+    p.handle(Event.LOSS_CAN_DUCK, PLAYING_AT_60);
+    p.handle(Event.LOSS_TRANSIENT, PLAYING); // 通话级打断：暂停但保留 ducked 音量
+    expect("P2-8：通话打断后阶段为 INTERRUPTED", p.getPhase() == AudioFocusPolicy.Phase.INTERRUPTED);
+    restored = p.restoreDuck();
+    expect("P2-8：INTERRUPTED 下 restoreDuck 仍返回音量", Math.abs(restored - 0.6f) < 0.001f);
+    expect("P2-8：INTERRUPTED 欠账保留", p.isResumePending() && p.getPhase() == AudioFocusPolicy.Phase.INTERRUPTED);
+    a = p.handle(Event.GAIN, PAUSED);
+    expect("P2-8：恢复后 GAIN 仍能续播", has(a, AudioFocusPolicy.A_SCHEDULE_RESUME));
 
     } catch (Throwable t) {
       // 用例抛异常（空动作序列上取值、策略返回 null 等）也必须计入一条失败并继续给出结果行，

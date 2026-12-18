@@ -39,19 +39,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 音频焦点策略断言（67 条，javac + 场景 runner）
+      - name: 音频焦点策略断言（85 条，javac + 场景 runner）
         run: node scripts/check_audio_focus_policy.js
 
       # 代次簿记：撤销调用点齐全之后，还要保证「撤销真的能让到点任务失效」
       - name: 代次簿记断言（24 条，PendingSlots）
         run: node scripts/check_pending_slots.js
 
-      # 续播撤销（RT-01/RT-04）的调用点契约：67 条纯策略断言不经过 MusicManager，
+      # 续播撤销（RT-01/RT-04）的调用点契约：85 条纯策略断言不经过 MusicManager，
       # 这条链路只能靠静态契约守——少一处调用，那条路径就退回原缺陷。
       - name: 续播撤销调用点契约（9 处）
         run: node scripts/check_resume_cancel_callsites.js
 
-      # 变异测试：把策略里 4 条关键判据分别改坏，断言必须变红。单次约 9s，常跑。
+      # 变异测试：把策略与代次簿记的关键判据分别改坏，断言必须变红。单次约 9s，常跑。
       - name: 变异测试（7 条变异体：策略 4 + 代次 3，任一存活即红）
         run: node scripts/mutation-test.js
 

@@ -1,3 +1,9 @@
+## 2026-12-18 · 播放器 / 音频焦点审计修复（2.1.2-lx.6）
+
+- 修复 P1-1~P1-3：取消复核次数上限并无限续排（通话中不放弃焦点）；切歌/stop/destroy 复位焦点与待办定时任务；`USER_PLAY` 恢复 ducked 音量与基准。
+- 修复 P2-4~P2-8：新增独立 `setUserVolume` 桥；duck 期间程序音量按 `base * DUCK_RATIO` 应用；`play()` 改走 `playByUser()`；`scheduleResume` 接受 `STATE_CONNECTING`；`hasExternalAudioDevice` API 33+ 用活跃输出属性；`updateFocusOptions` 补齐开关关闭清理。
+- 门禁：`docs-audit` 真正校验跨仓锁定 sha 并在红项时退出 1；策略断言 67→85；M2 变异改为 `USER_PLAY` 去掉 duck 恢复块；JS 导出 `setUserVolume` / `updateFocusOptions`。
+
 ## 音高 + audioSessionId 桥方法（2026-11-18）
 
 - 新增 `setPitch(float)` / `getPitch()`：ExoPlayer `PlaybackParameters` 的音高维度，speed 与 pitch 各自保留对方当前值。

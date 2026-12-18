@@ -48,7 +48,7 @@ function ruleIconCount() {
   else report.push(`🟢 模式图标张数一致：${n} 张（${m[1]} 套 × ${m[2]} 密度）`);
 }
 
-// ── 规则 2：App 侧锁定 sha ↔ App 仓 package.json（跨仓）────────────────
+// ── 规则 2：App 侧锁定 sha ↔ App 仓 package.json ↔ 本仓 HEAD（跨仓 + 自指）──
 function ruleLockedSha() {
   // 候选顺序：环境变量 → 真实 App 仓（repo-clones/mobile-app）→ 旁路 clone（../lx-music-mobile）
   // 2026-11-20：此前只认 ../lx-music-mobile，那是 11-18 的旧 clone（锁 12049cd），
@@ -61,8 +61,44 @@ function ruleLockedSha() {
   if (!sib) { report.push('⚪ 规则2 跳过：未找到 App 仓 package.json'); return; }
   const m = JSON.parse(fs.readFileSync(sib, 'utf8')).dependencies['react-native-track-player'].match(/#([0-9a-f]{7,40})/);
   if (!m) { report.push('🔴 App package.json 未锁定 sha'); return; }
-  const sha7 = m[1].slice(0, 7);
-  align('FORK_NOTES.md', /当前锁定的 commit：`[0-9a-f]{7,40}`/, () => `当前锁定的 commit：\`${sha7}\``, 'App 锁定 sha');
+  const appSha = m[1].toLowerCase();
+  const appSha7 = appSha.slice(0, 7);
+
+  let headFull = '';
+  try {
+    headFull = execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim().toLowerCase();
+  } catch (e) {
+    report.push('🔴 规则2 无法读取本仓 HEAD，锁定 sha 无法验证'); return;
+  }
+  const head7 = headFull.slice(0, 7);
+  const appMatchesHead = headFull.startsWith(appSha) || appSha.startsWith(head7);
+  if (!appMatchesHead) {
+    report.push(`🔴 App package.json 锁定 ${appSha7} 与本仓当前 HEAD ${head7} 不一致——App 未同步本次提交`);
+  }
+
+  // FORK_NOTES 用「本次提交」自指（单提交约束下不可能写入自身完整 sha），脚本解析它并以上述 HEAD 校验；
+  // 若写成显式 sha，则该 sha 必须同时等于 App lock 与本仓 HEAD，避免文档静默漂移。
+  const note = read('FORK_NOTES.md');
+  const noteMatch = note.match(/当前锁定的 commit：`([0-9a-f]{7,40}|本次提交)`/);
+  if (!noteMatch) {
+    report.push('🔴 [FORK_NOTES.md] 当前锁定的 commit 未按格式声明（应为 `sha` 或 `本次提交`）');
+    return;
+  }
+  const declared = noteMatch[1].toLowerCase();
+  if (declared === '本次提交') {
+    if (!appMatchesHead) {
+      report.push(`🔴 [FORK_NOTES.md] 声明「本次提交」（HEAD ${head7}），但 App lock=${appSha7}`);
+    } else {
+      report.push(`🟢 App 锁定 sha 与本仓 HEAD 一致：${head7}（FORK_NOTES 声明：本次提交）`);
+    }
+    return;
+  }
+  const declaredMatches = headFull.startsWith(declared) || declared.startsWith(head7);
+  if (!declaredMatches || !appMatchesHead) {
+    report.push(`🔴 [FORK_NOTES.md] 声明 ${declared.slice(0, 7)} / App lock ${appSha7} / 本仓 HEAD ${head7} 不一致`);
+  } else {
+    report.push(`🟢 App 锁定 sha 与本仓 HEAD 一致：${head7}`);
+  }
 }
 
 // ── 规则 3：PLAYER_CONTROL 三处声明（permission / uses-permission / service）──
@@ -91,7 +127,9 @@ const SYMBOLS = [
   ['AudioFocusPolicy', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/focus/AudioFocusPolicy.java']],
   ['resumePending', ['android/src/main/java/com/guichaguri/trackplayer/service/focus/AudioFocusPolicy.java']],
   ['pauseByUser', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java']],
-  ['setUserVolume', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java']],
+  ['setUserVolume', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java', 'android/src/main/java/com/guichaguri/trackplayer/module/MusicModule.java', 'src/trackPlayer.ts']],
+  ['playByUser', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java', 'android/src/main/java/com/guichaguri/trackplayer/module/MusicModule.java']],
+  ['updateFocusOptions', ['android/src/main/java/com/guichaguri/trackplayer/service/MusicManager.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java', 'android/src/main/java/com/guichaguri/trackplayer/module/MusicModule.java', 'src/trackPlayer.ts']],
   // 2026-11-20：JS 的 setVolume 属程序路径（App 用它做逐帧淡入），改走 setProgrammaticVolume，
   // 不再触发 USER_VOLUME（否则每帧都会清掉焦点策略的 duck 标记）
   ['setProgrammaticVolume', ['android/src/main/java/com/guichaguri/trackplayer/module/MusicModule.java', 'android/src/main/java/com/guichaguri/trackplayer/service/MusicBinder.java']],
@@ -124,3 +162,6 @@ console.log(`\n[L4 文档巡检·fork] ${DRY ? 'DRY-RUN（不修改）' : '自�
 for (const r of report) console.log(r);
 console.log(`\n汇总：${DRY ? '待处理' : '已修复'} ${fixed} 项 · 报告 ${report.length} 项`);
 console.log('语义类断言见 docs/DOC_SEMANTIC_CHECKLIST.md（机器判不了，发布前人工过）');
+
+// P3-9：此前只打印 🔴 却永远退出 0，CI 文档步骤永不失败；红项必须让门禁真正失败
+if (report.some((r) => r.startsWith('🔴'))) process.exit(1);

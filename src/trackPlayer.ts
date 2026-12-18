@@ -195,6 +195,16 @@ async function setVolume(level: number): Promise<void> {
   return TrackPlayer.setVolume(level)
 }
 
+async function setUserVolume(level: number): Promise<void> {
+  if (!isSetupedPlayer) return Promise.resolve()
+  return TrackPlayer.setUserVolume(level)
+}
+
+async function updateFocusOptions(options: Pick<PlayerOptions, 'handleAudioFocus' | 'autoResumeAfterInterrupt' | 'duckOnTransientDuck'>): Promise<void> {
+  if (!isSetupedPlayer) return Promise.resolve()
+  return TrackPlayer.updateFocusOptions(options)
+}
+
 async function setRate(rate: number): Promise<void> {
   if (!isSetupedPlayer) return Promise.resolve()
   return TrackPlayer.setRate(rate)
@@ -302,6 +312,7 @@ export default {
 
   // MARK: - Control Center / Notifications API
   updateOptions,
+  updateFocusOptions,
   updateMetadataForTrack,
   clearNowPlayingMetadata,
   updateNowPlayingMetadata,
@@ -316,6 +327,7 @@ export default {
   stop,
   seekTo,
   setVolume,
+  setUserVolume,
   setRate,
   setRepeatMode,
 
